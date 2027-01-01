@@ -1,6 +1,7 @@
 -- ==========================================================
 -- LOG JUMP FLY | mobile (Delta) - GUI gọn: AUTO FARM + Speed(90) + Height(14)
--- AUTO: bám Trunk/IceBlock đang trôi -> thả rơi -> nhặt dê -> căn giữa, hạ xuống đất, đi bộ về đích
+-- AUTO: chỉ bám/thả qua IceBlock đang trôi -> nhặt dê -> căn giữa, hạ xuống đất, đi bộ về đích
+-- tự động bấm PlayerGui.Finish.EndScreenBG.Container.PlayAgain.Button khi hiện lên màn hình
 -- chạy lại script sẽ tự gỡ bản cũ
 -- ==========================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -9,10 +10,11 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+local GuiService = game:GetService("GuiService")
 local LocalPlayer = Players.LocalPlayer
 
 local lastX, autoSlow = 0, true
-local autoRestart, baseY = false, nil
+local autoRestart, baseY = true, nil
 local GOAT_AHEAD, GOAT_BACK = 140, 20
 local GOAT_REVISIT = 25
 
@@ -92,16 +94,16 @@ local function setNoclip(c, on)
     end
 end
 
-local function isObstacleModel(m)
+-- Chỉ nhận băng (IceBlock), bỏ qua Trunk
+local function isIceModel(m)
     if not m:IsA("Model") then return false end
     local n = m.Name:lower()
-    if n == "trunk" or n == "iceblock" or n:find("trunk", 1, true) or n:find("ice", 1, true) then
+    if n == "iceblock" or n:find("ice", 1, true) then
         return true
     end
     for _, d in ipairs(m:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local dn = d.Name:lower()
-            if dn:find("trunk", 1, true) or dn:find("ice", 1, true) then return true end
+        if d:IsA("BasePart") and d.Name:lower():find("ice", 1, true) then
+            return true
         end
     end
     return false
@@ -141,11 +143,11 @@ local function scanObstacles(now)
     end
 
     for _, child in ipairs(obsFolder:GetChildren()) do
-        if isObstacleModel(child) then
+        if isIceModel(child) then
             track(child)
         elseif child:IsA("Folder") or child:IsA("Model") then
             for _, d in ipairs(child:GetDescendants()) do
-                if isObstacleModel(d) then track(d) end
+                if isIceModel(d) then track(d) end
             end
         end
     end
@@ -276,8 +278,12 @@ end
 local function shownUp(o, pg)
     local p = o
     while p and p ~= pg do
-        if p:IsA("GuiObject") and not p.Visible then return false end
+        if p:IsA("GuiObject") then
+            if not p.Visible then return false end
+            if p.AbsoluteSize.X <= 1 or p.AbsoluteSize.Y <= 1 then return false end
+        end
         if p:IsA("ScreenGui") and not p.Enabled then return false end
+        if p:IsA("LayerCollector") and not p.Enabled then return false end
         p = p.Parent
     end
     return true
@@ -285,39 +291,49 @@ end
 
 local function findPlayAgain()
     local pg = LocalPlayer:FindFirstChild("PlayerGui"); if not pg then return nil end
-    local f = pg:FindFirstChild("Finish")
-    local pa = f and f:FindFirstChild("PlayAgain", true)
-    local btn = pa and pa:FindFirstChild("Button")
-    if btn and btn:IsA("GuiButton") and shownUp(btn, pg) then return btn end
+    local finishGui = pg:FindFirstChild("Finish")
+    local endBg = finishGui and finishGui:FindFirstChild("EndScreenBG")
+    local container = endBg and endBg:FindFirstChild("Container")
+    local playAgain = container and container:FindFirstChild("PlayAgain")
+    local btn = playAgain and playAgain:FindFirstChild("Button")
+    if btn and btn:IsA("GuiButton") and shownUp(btn, pg) then
+        return btn
+    end
     return nil
 end
 
 local function pressGui(b)
-    local n = 0
+    local fired = false
     if getconnections then
         for _, sig in ipairs({"Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up"}) do
             local ok, cons = pcall(getconnections, b[sig])
-            if ok and cons then for _, c in ipairs(cons) do pcall(function() c:Fire() end); n += 1 end end
+            if ok and cons then
+                for _, c in ipairs(cons) do
+                    if pcall(function() c:Fire() end) then fired = true end
+                end
+            end
         end
     end
-    if n == 0 and firesignal then
-        pcall(function() firesignal(b.Activated) end)
-        pcall(function() firesignal(b.MouseButton1Click) end)
+    if not fired and firesignal then
+        pcall(function() firesignal(b.Activated); fired = true end)
+        pcall(function() firesignal(b.MouseButton1Click); fired = true end)
+    end
+    if not fired and GuiService then
+        pcall(function() GuiService.SelectedObject = b end)
     end
 end
 
 task.spawn(function()
-    local finSince
     while alive do
-        task.wait(0.5)
-        if LocalPlayer:GetAttribute("LogState") == "Finished" then
-            finSince = finSince or os.clock()
-            if autoRestart and os.clock() - finSince > 1.5 and os.clock() - lastClickT > 3 then
+        task.wait(0.35)
+        if autoRestart and os.clock() - lastClickT > 1.8 then
+            local b = findPlayAgain()
+            if b then
                 lastClickT = os.clock()
-                local b = findPlayAgain()
-                if b then pressGui(b) end
+                pressGui(b)
+                statusText = "Đã bấm PlayAgain"
             end
-        else finSince = nil end
+        end
     end
 end)
 
@@ -325,7 +341,7 @@ local function clearHopTarget()
     activeObs, dropPhase, phaseDeadline = nil, nil, 0
 end
 
-local function isGroundedOnObs(c, root, obs)
+local function isGroundedOnIce(c, root, obs)
     local hum = c:FindFirstChildOfClass("Humanoid")
     if hum and hum.FloorMaterial ~= Enum.Material.Air then return true end
     if not root then return false end
@@ -334,7 +350,7 @@ local function isGroundedOnObs(c, root, obs)
     params.FilterType = Enum.RaycastFilterType.Exclude
     local hit = Workspace:Raycast(root.Position, Vector3.new(0, -6.5, 0), params)
     if hit and hit.Instance then
-        if not obs or hit.Instance:IsDescendantOf(obs) or hit.Instance.Name == "Trunk" or hit.Instance.Name == "IceBlock" then
+        if (obs and hit.Instance:IsDescendantOf(obs)) or hit.Instance.Name:lower():find("ice", 1, true) then
             return true
         end
     end
@@ -383,7 +399,7 @@ local function onHeartbeat(dt)
     if st == "Finished" then
         walking = false; setW(false); setNoclip(c, false)
         clearHopTarget()
-        statusText = "XONG | Dê: " .. goatCount()
+        statusText = "XONG | Chờ PlayAgain"
         return
     end
 
@@ -502,16 +518,16 @@ local function onHeartbeat(dt)
                 end
             end
         end
-        if isGroundedOnObs(c, root, activeObs) then
+        if isGroundedOnIce(c, root, activeObs) then
             dropPhase = "landed"
             phaseDeadline = now + HOP_DROP_SEC
-            statusText = "Đã chạm gỗ/băng"
+            statusText = "Đã chạm băng"
             return
         end
         if now >= phaseDeadline then clearHopTarget() else statusText = "Đang thả rơi..."; return end
     elseif dropPhase == "landed" then
         setNoclip(c, false)
-        if now >= phaseDeadline then clearHopTarget() else statusText = "Trôi cùng gỗ/băng"; return end
+        if now >= phaseDeadline then clearHopTarget() else statusText = "Trôi cùng băng"; return end
     end
 
     local g = pickGoat(cur)
@@ -545,7 +561,7 @@ local function onHeartbeat(dt)
                     place(surf + Vector3.new(0, 2.5, 0), Vector3.new(dirX, 0, 0))
                     dropPhase = "falling"
                     phaseDeadline = now + HOP_FALL_TIMEOUT
-                    statusText = "Tele -> thả"
+                    statusText = "Tele -> thả băng"
                     return
                 end
             end
@@ -565,7 +581,7 @@ local function onHeartbeat(dt)
                     dropPhase = "falling"
                     phaseDeadline = now + HOP_FALL_TIMEOUT
                     lastExpected = nil
-                    statusText = "Thả xuống " .. activeObs.Name
+                    statusText = "Thả xuống băng"
                     return
                 end
                 setNoclip(c, true)
@@ -574,7 +590,7 @@ local function onHeartbeat(dt)
                 local effSpeed = flySpeed + math.max(0, vel.X * dirX * 0.5)
                 local step = math.min(delta.Magnitude, effSpeed * dt)
                 place(cur + delta.Unit * step, delta)
-                statusText = string.format("Bay -> %s (%.0f)", activeObs.Name, horizDist)
+                statusText = string.format("Bay -> băng (%.0f)", horizDist)
                 return
             end
         else
@@ -619,7 +635,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -16, 0, 22)
 title.Position = UDim2.fromOffset(8, 4)
 title.BackgroundTransparency = 1
-title.Text = "LOG JUMP"
+title.Text = "LOG JUMP (ICE)"
 title.TextColor3 = Color3.fromRGB(235, 240, 245)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
@@ -674,16 +690,11 @@ local heightBox = mkBox("Độ cao", flyHeight, 114)
 
 local function applyInputs()
     local sp = tonumber(speedBox.Text)
-    if sp then
-        flySpeed = math.clamp(sp, 10, 300)
-    end
+    if sp then flySpeed = math.clamp(sp, 10, 300) end
     speedBox.Text = tostring(flySpeed)
 
     local ht = tonumber(heightBox.Text)
-    if ht then
-        flyHeight = math.clamp(ht, 2, 250)
-        flyY = nil
-    end
+    if ht then flyHeight = math.clamp(ht, 2, 250); flyY = nil end
     heightBox.Text = tostring(flyHeight)
 end
 
@@ -715,7 +726,7 @@ frame.InputBegan:Connect(function(input)
     end
 end)
 UIS.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType.MouseMovement) then
+    if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
         local d = input.Position - dragStart
         frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
     end
@@ -734,4 +745,4 @@ local function stop()
 end
 if getgenv then getgenv().LJ4_STOP = stop end
 
-notify("Log Jump", "Tốc độ 90 | Cao 14 — bấm AUTO FARM", 4)
+notify("Log Jump", "Chỉ bám băng | Tốc độ 90 | Cao 14", 4)
